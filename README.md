@@ -20,6 +20,173 @@ proxy, no account.**
 
 ---
 
+## Example output
+
+Two rows from `sample_output.json`, an index and a cryptocurrency:
+
+```json
+[
+  {
+    "source": "google.com/finance",
+    "scraped_at": "2026-09-22T09:14:42.176220+00:00",
+    "url": "https://www.google.com/finance/beta/quote/.INX:INDEXSP",
+    "sku": ".INX:INDEXSP",
+    "title": "S&P 500",
+    "price": 7764.7,
+    "currency": null,
+    "ticker": ".INX",
+    "exchange": "INDEXSP",
+    "instrument_type": "index",
+    "prev_close": 7650.5,
+    "open": null,
+    "day_high": null,
+    "day_low": null,
+    "change": 114.200195,
+    "change_pct": 1.4927155,
+    "volume": null,
+    "market_cap": null,
+    "industry": null,
+    "country": null,
+    "timezone": "America/New_York",
+    "utc_offset": -14400,
+    "quoted_at": null,
+    "after_hours_price": null,
+    "after_hours_change": null,
+    "after_hours_change_pct": null,
+    "listing": "index",
+    "market": "US",
+    "entity_id": "/m/016yss",
+    "price_source": "af_list",
+    "page": 1,
+    "position": 2
+  },
+  {
+    "source": "google.com/finance",
+    "scraped_at": "2026-09-22T09:14:42.176469+00:00",
+    "url": "https://www.google.com/finance/beta/quote/BTC-USD",
+    "sku": "BTC-USD",
+    "title": "Bitcoin (BTC / USD)",
+    "price": 85949.85,
+    "currency": "USD",
+    "ticker": "BTC",
+    "exchange": null,
+    "instrument_type": "crypto",
+    "prev_close": 86576.95420000001,
+    "open": null,
+    "day_high": null,
+    "day_low": null,
+    "change": -627.1042,
+    "change_pct": -0.7243315,
+    "volume": null,
+    "market_cap": null,
+    "industry": null,
+    "country": null,
+    "timezone": null,
+    "utc_offset": null,
+    "quoted_at": "2026-09-22T09:14:00+00:00",
+    "after_hours_price": null,
+    "after_hours_change": null,
+    "after_hours_change_pct": null,
+    "listing": "crypto",
+    "market": "US",
+    "entity_id": "/g/11bvvxp7st",
+    "price_source": "af_list",
+    "page": 1,
+    "position": 26
+  }
+]
+```
+
+Full sample: [sample_output.json](sample_output.json) · 46 rows of `--mode markets --market US` (indices, sectors, currencies, crypto, futures), 32 columns, collected 2026-09-22 from a datacentre address with no credentials. An index has `currency` set to `null`: its level is not money.
+
+## Requirements and access
+
+| | |
+|---|---|
+| Runtime | Python 3.9 or newer (the offline suite runs on 3.9 and 3.12 in CI); Playwright with its Chromium (primary); Selenium or pyppeteer as alternatives — one engine per virtualenv |
+| Coverage | Google Finance: quotes for stocks, indices, currencies, crypto and futures; quarterly financials (seven identified figures); analyst consensus and every published action; OHLCV bars; the market page's strips; a preview of the day's movers; the earnings calendar. Which market you read is `--market`, not your address. See [Coverage and limitations](#coverage-and-limitations) |
+| Required for the documented scenario | **Nothing, from a region Google serves Finance in.** No key, no proxy, no account, no `.env` |
+| From a refused region | An exit in a supported one: a `--proxy`, or the `country-` segment of a Scraping Browser API endpoint. A Russian exit got HTTP 403 "not supported in your region" on 4 of 4 fetches, and `--market` does not get past it; US, DE, FR, HU, PL, CZ and AT exits were served (2026-09-24) |
+| The client | A browser User-Agent is required: curl's own was redirected to an "unsupported" page with no data. Every engine sets one |
+| Optional: a proxy | `--proxy` / `--proxy-file`: access from a refused region, and volume across exits |
+| Optional: 2Captcha Scraping Browser API | `--cdp-endpoint`: no local browser to install or keep patched, and a persistent profile (Playwright and pyppeteer; Selenium cannot authenticate one) |
+| Optional: fingerprint | `--fingerprint`: a consistent device identity |
+| Captcha solving | Not needed in testing: no captcha in 11 captures (2026-09-22). Google's `/sorry/index` interstitial is recognised, and the solver stays wired for it (`--solve-captcha when-blocked`) |
+| Measured | 2026-12-02 at commit `cf64cca`, a Hetzner datacentre address, no credentials; every mode on 2026-09-22; the weekly canary on a GitHub runner. See [Verification](#verification) |
+
+## Quick start
+
+```bash
+git clone https://github.com/2scraper/google-finance-scraper
+cd google-finance-scraper
+python3 -m venv .venv
+./.venv/bin/pip install -r requirements.txt -r requirements-playwright.txt
+./.venv/bin/playwright install chromium
+
+./.venv/bin/python playwright_scraper.py --mode quote \
+    --symbols GOOGL:NASDAQ,BMW:ETR,EUR-USD --out quotes
+```
+
+No key, no proxy, no account, no `.env`. Write currency pairs and crypto as
+`EUR-USD`, not `EURUSD:CURRENCY` — see
+[Symbol spelling, and the one trap](#symbol-spelling-and-the-one-trap).
+
+It writes three files to the current directory:
+
+* `quotes.json` and `quotes.csv` — one row per symbol;
+* `quotes.meta.json` — `status`, `stop_reason`, the mode and the market.
+
+If the run does not end with exit 0:
+
+* **exit 3, blocked** — Google does not serve Finance in your exit's region
+  (`region_unavailable`: use an exit in a supported one), or it showed its
+  `/sorry/index` interstitial to your address. A run that was sent to the
+  "unsupported" page is reported as `unsupported_client`, not as a block.
+* **exit 4, zero rows** — the page was fetched and held nothing, such as an
+  empty market list. A symbol Google does not have is reported as
+  `not_found` with the symbol named.
+* **exit 5 or 6, not obtained or partial** — 5: the content was never
+  obtained (a dead proxy, a timeout); 6: some symbols came back and some
+  did not. See [Exit codes](#exit-codes).
+
+Setup, `.env` and exit codes for the whole family:
+[How to run the 2scraper scrapers](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers).
+
+## Coverage and limitations
+
+- **`movers` is a preview**, the top 1 to 4 of each list, not a ranking:
+  Google retired the standalone gainers, losers and most-active pages.
+- **The chart is one session at five minutes plus about a month of daily
+  bars**; `--window` does not deepen it.
+- **`financials` gives seven figures per period**, not a full statement;
+  EPS is null where Google publishes none.
+- **The market page is geo-selected**: runs with different `--market`
+  values are two samples, and `diff_runs.py` refuses to compare them.
+- **No pagination anywhere**: `--pages` above 1 is refused.
+- **Regions Google does not serve** need an exit elsewhere.
+
+See [Three limitations worth reading before you plan around them](#three-limitations-worth-reading-before-you-plan-around-them).
+
+## Examples
+
+- [Google Finance scraper on 2scraper.com](https://2scraper.com/scrapers/google-finance-scraper/) — what it collects, requirements and related scrapers on one page.
+- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+<!-- guide link when published -->
+
+Commands for every mode — markets, movers, financials, analysts, chart and
+earnings — are under [Use](#use).
+
+## Verification
+
+| Date, commit | Check | Conditions | Result |
+|---|---|---|---|
+| 2026-12-02, `cf64cca` | Quick start install | a fresh virtualenv, Python 3.13, `requirements.txt` + `requirements-playwright.txt` (Playwright 1.65.3) | installs; every flag in the Quick start command is in `--help` |
+| 2026-12-02, `cf64cca` | Quick start, as written above | headless Playwright, no key, proxy, account or `.env`, one Hetzner datacentre address | **3 rows** — GOOGL:NASDAQ in USD, BMW:ETR in EUR, EUR-USD — `status: complete`, exit 0; the same 32 columns in the same order as `sample_output.json` |
+| 2026-12-02, `cf64cca` | Offline suite | `smoke_test.py` and `.github/ci_checks.py --all`, core requirements only | passed |
+| 2026-09-22 | Every mode, live | one Hetzner datacentre address, no credential of any kind | markets 46 rows, movers 11, four quotes in 8.3 s, financials 90 quarters, analysts 44 actions, chart 99 bars, earnings 5; the three engines gave identical rows |
+| 2026-09-24 | Regions | pinned residential exits, one request each | RU refused with HTTP 403 (4 of 4); US, DE, FR, HU, PL, CZ, AT served |
+| 2026-10-15 to 2026-12-01 | [Canary](https://github.com/2scraper/google-finance-scraper/actions/workflows/canary.yml), weekly | a GitHub runner with no secrets, `--market US`: markets, four quotes, movers and earnings | green on every scheduled run; the last: 46 market rows, 4 quotes, 12 movers and 4 earnings rows, each `complete` |
+
 ## What you actually need
 
 **No key, no account, no browser infrastructure — and no proxy, from a
@@ -363,7 +530,7 @@ sent to an API as if it were a key.
 ## Development
 
 ```bash
-python3 smoke_test.py            # 268 offline checks, no network
+python3 smoke_test.py            # offline checks, no network
 python3 .github/ci_checks.py --all
 python3 make_fixtures.py         # regenerate fixtures from your own captures
 ```
@@ -375,9 +542,70 @@ to the capture it came from — column for column — before writing it.
 `captures/` is deliberately not in the repository: eleven captures of this
 site are 13 MB.
 
-## Guides
+## FAQ
 
-- [How to run the 2scraper scrapers: setup, proxies, exit codes and access modes](https://2captcha.com/h/how-to-run-2scraper-open-source-scrapers) — installation, `.env`, `.meta.json` for the whole family.
+### Does Google Finance have a public API?
+
+This repository does not use one. Google Finance server-renders its whole
+payload into the page as `AF_initDataCallback` records in the first
+response, and the parser reads those records by their shape; there is no
+JSON-LD on the site. See [How it reads the page](#how-it-reads-the-page).
+
+### Is there a Google Finance scraper API?
+
+No hosted API: this is a command-line tool you run yourself, and one command
+writes the rows to JSON or CSV with a `.meta.json` file beside them that
+records whether the run completed. To run it on a schedule, put the
+[Quick start](#quick-start) command in cron or a CI job.
+
+### Do I need a key or a proxy?
+
+Not from a region Google serves Finance in. Every mode returned rows from a
+datacentre address with no credential on 2026-09-22, and the Quick start
+did again from a Hetzner server on 2026-12-02. From a refused region — a
+Russian exit got HTTP 403 on 2026-09-24 — you need an exit in a supported
+one; `--market` does not get past that gate.
+
+### Is it legal to scrape google.com/finance?
+
+This is not legal advice. Scraping public pages is permitted in many
+jurisdictions, but Google's terms of service, the data providers' rights in
+market data, and data-protection law differ between countries. The tool
+reads pages Google serves to any visitor and does not log in; it is not
+affiliated with Google. Keep the request rate low and respect the site's
+terms and the law where you operate.
+
+### Why does Google Finance block headless browsers or datacenter IPs?
+
+In testing it did not block either: headless Chromium from a datacentre
+address got the real page. What Google refused was the client and the
+region — curl's own User-Agent was redirected to an "unsupported" page with
+no data, and a Russian exit got HTTP 403. A real block is Google's
+`/sorry/index` interstitial, which is about the address; none was met in 11
+fetches from a datacentre address.
+
+### How do I run the Google Finance scraper on a server?
+
+Exactly as in the [Quick start](#quick-start), from a region Google serves:
+headless is the default, and no display, key, proxy or `.env` is needed.
+The weekly canary runs four modes that way on a GitHub runner. Branch on
+the exit code and on `status` in the `.meta.json`, and keep `--market` the
+same across runs you mean to compare.
+
+### What fields does the scraper return?
+
+`quote`, `markets` and `movers` rows have 32 columns — `sku` (Google's own
+symbol), `title`, `price`, `currency`, `ticker`, `exchange`,
+`instrument_type`, `prev_close`, `open`, `day_high`, `day_low`, `change`,
+`volume`, `market_cap`, `industry` and more; `financials`, `analysts`,
+`earnings` and `chart` have row classes of their own. All open with
+`source`, `scraped_at`, `url`, `sku` and `title`. See [Output](#output).
+
+### How often does it break when google.com/finance changes?
+
+A weekly canary reads the US market page, four quotes, the movers and the
+earnings calendar from a GitHub runner with no secrets; it was green on
+every scheduled run from 2026-10-15 to 2026-12-01.
 
 ## Related scrapers
 
